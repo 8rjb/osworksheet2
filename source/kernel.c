@@ -26,7 +26,7 @@ void framebuffer_test_old(void)
     write("AB", 2); // write 2 characters 
 }
 
-void framebuffer_test12345(void)
+void framebuffer_test(void)
 {
     /* This message should disappear when the screen is cleared. */
     fb_print("This text should be cleared");
@@ -65,25 +65,3 @@ void framebuffer_test12345(void)
     
 }
 
-
-void framebuffer_test(void)
-{
-    /* This message disappears when the screen is cleared. */
-    fb_print("This text should be cleared");
-
-    /* Clear the screen to blue and print the heading in white. */
-    fb_set_colour(15, 1);
-    fb_clear();
-    fb_print("Task 3");
-
-    /* Column 5, row 2 is cell (2 * 80) + 5 = 165. */
-    fb_move(5, 2);
-    fb_print("Cell ");
-    fb_print_number(165);
-
-    /* Switch to green text and keep the blue background. */
-    fb_set_colour(FB_GREEN, 1);
-    fb_move(5, 4);
-    fb_print("Square of 9 = ");
-    fb_print_number(square(9));
-}
