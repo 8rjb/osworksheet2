@@ -359,6 +359,141 @@ Writing `X` fills cell 1999 and advances `cursor_pos` to 2000, which triggers th
 
 ![Task 3 scrolling test showing X on the second-last row and Y at the bottom left](images/task3_scrollingtest.png)
 
+## Part 2
+
+### Task 1 - Displaying keyboard input
+
+In Part 1, the text on screen came from calls I wrote into `framebuffer_test()`. For Part 2, I use the same framebuffer driver to display characters as I type them. A keypress raises a hardware interrupt, which causes the CPU to run my keyboard handler. The handler reads a scan code, converts it to a character and passes it to the framebuffer.
+
+#### Reading from an I/O port
+
+In Part 1, I used `outb()` to send bytes to the VGA cursor controller. To read from the keyboard controller, I add `inb()` to `drivers/io.s` and declare it in `drivers/io.h` as `unsigned char inb(unsigned short port)`.
+
+```nasm
+inb:
+    mov dx, [esp + 4]
+    in al, dx
+    ret
+```
+
+As with `outb()`, `[esp]` holds the return address and `[esp + 4]` holds the first argument. `mov dx, [esp + 4]` loads the port number into `DX`. The `in` instruction reads one byte from that port into `AL`, the low eight bits of `EAX`. This is the `unsigned char` value returned to C.
+
+I also add `drivers/types.h` to define the integer types used by the new drivers. In this 32-bit build, `u8int` holds one byte, `u16int` holds two bytes and `u32int` holds four bytes. I use `u8int` for a keyboard scan code and `u32int` for the address of an interrupt handler.
+
+#### Mapping the keyboard to interrupt 33
+
+The keyboard is connected to IRQ1 on the master Programmable Interrupt Controller (PIC). In `drivers/pic.c`, my `pic_remap()` function sets the master PIC's starting interrupt number to `0x20` and the slave's to `0x28`. This places hardware interrupts above the interrupt numbers reserved for CPU exceptions. With the master starting at `0x20`, keyboard IRQ1 becomes `0x20 + 1 = 0x21`, which is **interrupt 33**.
+
+I configure the slave on the master's IRQ2 line, select 8086 mode on both controllers and write `0xFF` to both interrupt masks. A set bit masks that IRQ. Once the keyboard handler is installed and the PICs have been remapped, this line in `drivers/interrupts.c` clears just bit 1 of the master mask:
+
+```c
+outb(PIC_1_DATA, inb(PIC_1_DATA) & ~(1 << 1));
+```
+
+`inb()` reads the current mask, `& ~(1 << 1)` clears the keyboard bit, and `outb()` writes the updated value back. This leaves IRQ1 enabled at the PIC while the other IRQ lines remain masked.
+
+#### Installing the Interrupt Descriptor Table
+
+The PIC supplies interrupt number 33. The Interrupt Descriptor Table (IDT) tells the CPU which code to run for that number. In `drivers/interrupts.h`, I use a packed `struct IDTDescriptor` to match the eight-byte layout the CPU expects. In `drivers/interrupts.c`, I reserve 256 entries and initialise entry 33 with the address of my assembly routine `interrupt_handler_33`.
+
+```c
+interrupts_init_descriptor(INTERRUPTS_KEYBOARD, (u32int) interrupt_handler_33);
+
+idt.address = (u32int) &idt_descriptors;
+idt.size = sizeof(idt_descriptors) - 1;
+load_idt((u32int) &idt);
+```
+
+The descriptor stores the low and high 16 bits of the handler address in separate fields. I use `0x08` as the kernel code-segment selector and `0x8E` for the attributes, marking the entry as a present, ring-0, 32-bit interrupt gate.
+
+The table occupies `256 * 8 = 2048` bytes. The CPU expects the offset of the last byte, so I set `idt.size` to `2047`. In `drivers/interrupt_handlers.s`, `load_idt` takes the address of the packed limit-and-address structure from `[esp + 4]`. The instruction `lidt [eax]` then loads those values into the CPU.
+
+#### Passing the interrupt from assembly to C
+
+In `drivers/interrupt_asm.s`, `no_error_code_interrupt_handler 33` creates the `interrupt_handler_33` entry point. The CPU saves `EFLAGS`, `CS` and `EIP` when it takes the keyboard interrupt. The keyboard supplies no error code, so my assembly stub pushes a zero into the error-code slot, pushes `33`, and jumps to `common_interrupt_handler`.
+
+The common handler pushes `EAX`, `EBX`, `ECX`, `EDX`, `EBP`, `ESI` and `EDI` before calling `interrupt_handler()` in C. Because the stack grows towards lower addresses, `EDI` is the last register pushed and the first saved register in memory. This is why my `struct cpu_state` starts with `edi` and ends with `eax`.
+
+After C returns, the assembly pops the registers in reverse order. `add esp, 8` removes the interrupt number and dummy error code. Finally, `iret` restores the saved instruction pointer, code segment and flags so execution can resume.
+
+#### Converting a scan code into a character
+
+The keyboard controller uses two ports here. Bit 0 of the status byte at `0x64` tells me whether data is available. While that bit is set, my C interrupt handler calls `keyboard_read_scan_code()` in `drivers/keyboard.c`, which reads one byte from data port `0x60`.
+
+For example, pressing the **A** key produces scan code `0x1E`. The handler checks that bit 7 is clear and that the code is within `KEYBOARD_MAX_ASCII` (`83`, or `0x53`) before passing it to `keyboard_scan_code_to_ascii()`. The driver's US QWERTY switch maps `0x1E` to lowercase `'a'`. Releasing the same key produces `0x9E`. Its high bit is set, so releasing A does not print a second character.
+
+For a printable character, I use the same one-byte write that I used for each digit in `fb_print_number()` in Part 1:
+
+```c
+write(&ch, 1);
+typed_on_line++;
+```
+
+`&ch` gives `write()` the address of the character and `1` gives it the exact length. The framebuffer writes the character in the current colours and advances the cursor. Once the handler has read the available bytes, it calls `pic_acknowledge(interrupt)`. For IRQ1, this sends the end-of-interrupt command `0x20` to the master PIC so it can deliver another keyboard interrupt.
+
+#### Building and checking the kernel
+
+I extended the root `Makefile` to compile the PIC, interrupt and keyboard C files with GCC and assemble the interrupt routines with NASM. The C rule uses `-MMD -MP` to generate dependency files, which Make includes so changes to a header rebuild the C objects that use it. GNU `ld` links the objects with `source/link.ld`, using `loader` as the entry point.
+
+From the repository root, I check that the assembly keyboard entry point and the C functions are present in the linked kernel:
+
+```sh
+make kernel.elf
+nm -n kernel.elf | grep -E ' (interrupt_handler_33|interrupt_handler|keyboard_read_scan_code|keyboard_scan_code_to_ascii)$'
+```
+
+In the screenshot, Make reports that `kernel.elf` is up to date. `nm` shows all four symbols in the text section. In this build, the assembly entry point `interrupt_handler_33` is at `0x00100ba7`, while the C function it calls, `interrupt_handler`, is at `0x00100780`.
+
+![Linked kernel showing the assembly interrupt entry point, C handler and keyboard functions](images/part2/task1_kernel_symbols.png)
+
+#### Enabling interrupts and testing the first keypresses
+
+GRUB still enters my kernel at `loader` in `source/loader.asm`. I use `cli` to keep maskable hardware interrupts disabled during setup and `cld` to clear the direction flag before calling C. After setting `ESP` to the top of my 4096-byte stack, `and esp, -16` aligns it to a 16-byte boundary. The loader runs the three arithmetic calls from Part 1, then runs the keyboard setup:
+
+```nasm
+    call keyboard_test
+    call interrupts_install_idt
+    call enable_hardware_interrupts
+
+.loop:
+    hlt
+    jmp .loop
+```
+
+`keyboard_test()` in `source/kernel.c` selects white text on blue with `fb_set_colour(15, 1)` and clears the screen. `interrupts_install_idt()` loads the IDT, remaps the PICs and unmasks IRQ1. Only then does `enable_hardware_interrupts()` execute `sti`. The CPU can now wait at `hlt` until an interrupt arrives. After the handler returns, `jmp .loop` takes it back to `hlt`.
+
+I boot the ISO using `make run`. The current `run` target uses `-display curses` so I can see the VGA screen in my SSH terminal. It disables serial output with `-serial none` and opens the QEMU monitor on `127.0.0.1:59045`.
+
+For the first input test, I type `abc`. The three characters appear in order on the first row, with the cursor one cell after `c`.
+
+![Keyboard input showing abc on the first row with the cursor after c](images/part2/task1_keyboard_input.png)
+
+#### Handling Backspace, Enter and scrolling
+
+In `drivers/interrupts.c`, `typed_on_line` counts the printable characters entered since the last Enter or screen clear. When the keyboard driver returns `'\b'` for Backspace, I call `fb_backspace()` if the count is greater than zero, then decrement it. In `drivers/framebuffer.c`, `fb_backspace()` moves `cursor_pos` back one cell, overwrites that cell with a space using `write_at()`, and moves the hardware cursor to the erased cell.
+
+Enter produces `'\n'`. I reset the line count and use `fb_newline()` to move to column zero of the next row. My framebuffer calculates the new cell position as follows:
+
+```c
+cursor_pos = ((cursor_pos / FB_COLUMNS) + 1) * FB_COLUMNS;
+```
+
+For example, after `ab` the cursor is at cell 2. Integer division gives `2 / 80 = 0`, so the next row starts at cell `(0 + 1) * 80 = 80`. Starting from `abc`, I press Backspace to remove `c`, press Enter and type `cat`. The screenshot shows `ab` on the first row, `cat` on the second, and the cursor at the start of the third row after another Enter.
+
+![Backspace and Enter test showing ab above cat and the cursor on the third row](images/part2/task1_backspace_enter.png)
+
+Pressing Enter from the bottom row calculates cell `2000`, one past the last visible cell. At that point `fb_newline()` calls the `scroll()` function from Part 1. It copies rows 1–24 up by one row, clears the bottom row and sets `cursor_pos` to cell `1920`. Comparing the two screenshots, `ab` has scrolled off the top, `cat` has moved from the second row to the first, and I can type `z` on the bottom row.
+
+![Scrolling test showing cat on the top row and z on the bottom row](images/part2/task1_scroll.png)
+
+#### Clearing the screen with Escape
+
+I map scan code `0x01` to `27`, the ASCII value for Escape. When the handler receives this value, it calls my existing `fb_clear()` and resets `typed_on_line` to zero. `fb_clear()` fills all 2000 cells with spaces in the current colours and returns the cursor to `(0, 0)`.
+
+After pressing Escape, I type `y`. The previous text has cleared, the blue background is preserved, and `y` appears in the top-left cell with the cursor immediately to its right.
+
+![Screen after Escape showing y in the top-left cell](images/part2/task1_clear_screen.png)
+
 
 
 

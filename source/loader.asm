@@ -3,7 +3,11 @@ global loader ; entry symbol for ELF
 extern sum_of_three 
 extern difference
 extern square 
-extern framebuffer_test ; these functions are defined elsewhere
+extern framebuffer_test 
+extern keyboard_test
+extern interrupts_install_idt
+extern enable_hardware_interrupts
+; these functions are defined elsewhere
 
 MAGIC_NUMBER equ 0x1BADB002 ; define the magic number
 FLAGS equ 0x0 ; multiboot flags (request no optional features)
@@ -20,8 +24,12 @@ align 4 ; code must be 4 byte aligned
 loader: ; loader label, used as entry point in the linker script
     ;mov eax, 0xCAFEBABE ; place the number 0xCAFEBABE in eax register
 
+    cli
+    cld
+
     mov esp, kernel_stack + KERNEL_STACK_SIZE ; point esp to the start of the stack (end of memory area)
 
+    and esp, -16
     
     sub esp, 4 ; add 4 bytes of padding for 16 bytes
     push dword 3 ; arg3 goes on first
@@ -44,10 +52,13 @@ loader: ; loader label, used as entry point in the linker script
     add esp, 16 ; discard 12 padding and 4 argument bytes
     ; leave final result, 81, in eax
 
-    call framebuffer_test ; Run the C framebuffer test on the Task 2 stack.
+    call keyboard_test
+    call interrupts_install_idt
+    call enable_hardware_interrupts
 
 
 .loop: ; loop label
+    hlt
     jmp .loop ; loop forever
 
 section .bss

@@ -93,6 +93,35 @@ static void scroll(void)
     }
 }
 
+/* Move the cursor to the start of the next row when Enter is pressed. */
+void fb_newline(void)
+{
+    /* Dividing the cell number by 80 gives the current row.
+     * The first cell of the next row is one full row further down.
+     */
+    cursor_pos = ((cursor_pos / FB_COLUMNS) + 1) * FB_COLUMNS;
+
+    /* From the bottom row, scroll to make room for the next line. */
+    if (cursor_pos == FB_CELLS) {
+        scroll();
+    }
+
+    fb_move_cursor(cursor_pos);
+}
+
+/* Erase the cell before the cursor and leave the cursor in that cell. */
+void fb_backspace(void)
+{
+    /* The top-left cell has no previous cell to erase. */
+    if (cursor_pos == 0) {
+        return;
+    }
+
+    cursor_pos--;
+    write_at(cursor_pos, ' ');
+    fb_move_cursor(cursor_pos);
+}
+
 /* Write len characters from buf, starting at the driver's current position.
  * The caller supplies the length, so buf does not need a terminating '\0'.
  */

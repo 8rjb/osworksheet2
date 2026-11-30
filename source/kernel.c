@@ -65,3 +65,8 @@ void framebuffer_test(void)
     
 }
 
+void keyboard_test(void)
+{
+    fb_set_colour(15, 1);
+    fb_clear();
+}

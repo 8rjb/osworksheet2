@@ -25,4 +25,10 @@ void fb_print(char *text);
 /* Print an unsigned integer as decimal digits at the current cursor position. */
 void fb_print_number(unsigned int number);
 
+/* Move the cursor to the start of the next row. */
+void fb_newline(void);
+
+/* Move the cursor back one cell and erase the character there. */
+void fb_backspace(void);
+
 #endif
