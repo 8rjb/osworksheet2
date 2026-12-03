@@ -1,4 +1,5 @@
 #include "../drivers/framebuffer.h"
+#include "../drivers/interrupts.h"
 
 int sum_of_three(int arg1, int arg2, int arg3)
 {
@@ -12,7 +13,7 @@ int difference(int left, int right)
 
 int square(int value)
 {
-    return value * value; 
+    return value * value;
 }
 
 void framebuffer_test_old(void)
@@ -23,7 +24,7 @@ void framebuffer_test_old(void)
     /* Page 25's example position: first column of the second row. */
     //fb_move_cursor(80);
 
-    write("AB", 2); // write 2 characters 
+    write("AB", 2); // write 2 characters
 }
 
 void framebuffer_test(void)
@@ -59,14 +60,45 @@ void framebuffer_test(void)
     /* Pause so the bottom row is visible before X triggers scrolling. */
     for (volatile unsigned int i = 0; i < 100000000U; i++) {
     }
-    
-    fb_print("XY");
 
-    
+    fb_print("XY");
 }
 
 void keyboard_test(void)
 {
     fb_set_colour(15, 1);
     fb_clear();
+}
+
+void input_buffer_test(void)
+{
+    char first;
+    char second;
+    char line[32]; /* Room for 31 typed characters and the final '\0'. */
+    unsigned int length;
+
+    fb_print("getc: type two letters without Enter");
+    fb_newline();
+
+    first = getc();
+    second = getc();
+
+    fb_print("getc returned [");
+    write(&first, 1);
+    fb_print("] then [");
+    write(&second, 1);
+    fb_print("]");
+    fb_newline();
+
+    fb_print("readline: type a line and press Enter");
+    fb_newline();
+
+    length = readline(line, sizeof(line));
+
+    /* Show the edited string in the caller's array and the returned length. */
+    fb_print("readline returned [");
+    fb_print(line);
+    fb_print("] length = ");
+    fb_print_number(length);
+    fb_newline();
 }

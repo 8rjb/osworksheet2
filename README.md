@@ -384,13 +384,13 @@ I also add `drivers/types.h` to define the integer types used by the new drivers
 
 The keyboard is connected to IRQ1 on the master Programmable Interrupt Controller (PIC). In `drivers/pic.c`, my `pic_remap()` function sets the master PIC's starting interrupt number to `0x20` and the slave's to `0x28`. This places hardware interrupts above the interrupt numbers reserved for CPU exceptions. With the master starting at `0x20`, keyboard IRQ1 becomes `0x20 + 1 = 0x21`, which is **interrupt 33**.
 
-I configure the slave on the master's IRQ2 line, select 8086 mode on both controllers and write `0xFF` to both interrupt masks. A set bit masks that IRQ. Once the keyboard handler is installed and the PICs have been remapped, this line in `drivers/interrupts.c` clears just bit 1 of the master mask:
+I configure the slave on the master's IRQ2 line, select 8086 mode on both controllers and write `0xFF` to both interrupt masks. A set bit masks that IRQ. Once the keyboard handler is installed and the PICs have been remapped, I clear bit 1 of the master mask in `drivers/interrupts.c`.
 
 ```c
 outb(PIC_1_DATA, inb(PIC_1_DATA) & ~(1 << 1));
 ```
 
-`inb()` reads the current mask, `& ~(1 << 1)` clears the keyboard bit, and `outb()` writes the updated value back. This leaves IRQ1 enabled at the PIC while the other IRQ lines remain masked.
+`inb()` reads the current mask, `& ~(1 << 1)` clears the keyboard bit, and `outb()` writes the result back. The mask goes from `11111111` (`0xFF`) to `11111101` (`0xFD`). Counting from bit 0 on the right, IRQ1 is the only line enabled.
 
 #### Installing the Interrupt Descriptor Table
 
@@ -406,15 +406,15 @@ load_idt((u32int) &idt);
 
 The descriptor stores the low and high 16 bits of the handler address in separate fields. I use `0x08` as the kernel code-segment selector and `0x8E` for the attributes, marking the entry as a present, ring-0, 32-bit interrupt gate.
 
-The table occupies `256 * 8 = 2048` bytes. The CPU expects the offset of the last byte, so I set `idt.size` to `2047`. In `drivers/interrupt_handlers.s`, `load_idt` takes the address of the packed limit-and-address structure from `[esp + 4]`. The instruction `lidt [eax]` then loads those values into the CPU.
+The table occupies `256 * 8 = 2048` bytes. The CPU expects the offset of the last byte, so I set `idt.size` to `2047`. In `drivers/interrupt_handlers.s`, `load_idt` gets the address of `idt` from `[esp + 4]`. The instruction `lidt [eax]` reads six bytes at that address. Packing keeps the two-byte limit and four-byte table address directly next to each other.
 
 #### Passing the interrupt from assembly to C
 
-In `drivers/interrupt_asm.s`, `no_error_code_interrupt_handler 33` creates the `interrupt_handler_33` entry point. The CPU saves `EFLAGS`, `CS` and `EIP` when it takes the keyboard interrupt. The keyboard supplies no error code, so my assembly stub pushes a zero into the error-code slot, pushes `33`, and jumps to `common_interrupt_handler`.
+In `drivers/interrupt_asm.s`, `no_error_code_interrupt_handler 33` creates the `interrupt_handler_33` entry point. The CPU saves `EFLAGS`, `CS` and `EIP` when it takes the keyboard interrupt. The keyboard interrupt supplies no error code, so my assembly stub pushes a zero into the error-code slot, pushes `33`, and jumps to `common_interrupt_handler`.
 
 The common handler pushes `EAX`, `EBX`, `ECX`, `EDX`, `EBP`, `ESI` and `EDI` before calling `interrupt_handler()` in C. Because the stack grows towards lower addresses, `EDI` is the last register pushed and the first saved register in memory. This is why my `struct cpu_state` starts with `edi` and ends with `eax`.
 
-After C returns, the assembly pops the registers in reverse order. `add esp, 8` removes the interrupt number and dummy error code. Finally, `iret` restores the saved instruction pointer, code segment and flags so execution can resume.
+After C returns, the assembly pops the registers in reverse order. `add esp, 8` skips the two four-byte values my stub pushed, leaving `ESP` pointing at the saved `EIP`. `iret` then restores `EIP`, `CS` and `EFLAGS` so execution can resume.
 
 #### Converting a scan code into a character
 
@@ -422,7 +422,7 @@ The keyboard controller uses two ports here. Bit 0 of the status byte at `0x64` 
 
 For example, pressing the **A** key produces scan code `0x1E`. The handler checks that bit 7 is clear and that the code is within `KEYBOARD_MAX_ASCII` (`83`, or `0x53`) before passing it to `keyboard_scan_code_to_ascii()`. The driver's US QWERTY switch maps `0x1E` to lowercase `'a'`. Releasing the same key produces `0x9E`. Its high bit is set, so releasing A does not print a second character.
 
-For a printable character, I use the same one-byte write that I used for each digit in `fb_print_number()` in Part 1:
+For a printable character, I use the same one-byte write that I used for each digit in `fb_print_number()` in Part 1.
 
 ```c
 write(&ch, 1);
@@ -435,20 +435,20 @@ typed_on_line++;
 
 I extended the root `Makefile` to compile the PIC, interrupt and keyboard C files with GCC and assemble the interrupt routines with NASM. The C rule uses `-MMD -MP` to generate dependency files, which Make includes so changes to a header rebuild the C objects that use it. GNU `ld` links the objects with `source/link.ld`, using `loader` as the entry point.
 
-From the repository root, I check that the assembly keyboard entry point and the C functions are present in the linked kernel:
+From the repository root, I check that the assembly keyboard entry point and the C functions are present in the linked kernel.
 
 ```sh
 make kernel.elf
 nm -n kernel.elf | grep -E ' (interrupt_handler_33|interrupt_handler|keyboard_read_scan_code|keyboard_scan_code_to_ascii)$'
 ```
 
-In the screenshot, Make reports that `kernel.elf` is up to date. `nm` shows all four symbols in the text section. In this build, the assembly entry point `interrupt_handler_33` is at `0x00100ba7`, while the C function it calls, `interrupt_handler`, is at `0x00100780`.
+In the screenshot, Make reports that `kernel.elf` is up to date. `nm` shows all four symbols in the text section. In this build, the assembly entry point `interrupt_handler_33` is at `0x00100ba7`. Splitting that address gives `0x0010` for `offset_high` and `0x0ba7` for `offset_low` in IDT entry 33. The C function it calls, `interrupt_handler`, has its own address at `0x00100780`.
 
 ![Linked kernel showing the assembly interrupt entry point, C handler and keyboard functions](images/part2/task1_kernel_symbols.png)
 
 #### Enabling interrupts and testing the first keypresses
 
-GRUB still enters my kernel at `loader` in `source/loader.asm`. I use `cli` to keep maskable hardware interrupts disabled during setup and `cld` to clear the direction flag before calling C. After setting `ESP` to the top of my 4096-byte stack, `and esp, -16` aligns it to a 16-byte boundary. The loader runs the three arithmetic calls from Part 1, then runs the keyboard setup:
+GRUB still enters my kernel at `loader` in `source/loader.asm`. I use `cli` to keep maskable hardware interrupts disabled during setup and `cld` to clear the direction flag before calling C. After setting `ESP` to the top of my 4096-byte stack, `and esp, -16` aligns it to a 16-byte boundary. The loader runs the three arithmetic calls from Part 1, then runs the keyboard setup.
 
 ```nasm
     call keyboard_test
@@ -460,7 +460,7 @@ GRUB still enters my kernel at `loader` in `source/loader.asm`. I use `cli` to k
     jmp .loop
 ```
 
-`keyboard_test()` in `source/kernel.c` selects white text on blue with `fb_set_colour(15, 1)` and clears the screen. `interrupts_install_idt()` loads the IDT, remaps the PICs and unmasks IRQ1. Only then does `enable_hardware_interrupts()` execute `sti`. The CPU can now wait at `hlt` until an interrupt arrives. After the handler returns, `jmp .loop` takes it back to `hlt`.
+`keyboard_test()` in `source/kernel.c` selects white text on blue with `fb_set_colour(15, 1)` and clears the screen. `interrupts_install_idt()` loads the IDT, remaps the PICs and unmasks IRQ1. Only then does `enable_hardware_interrupts()` execute `sti`. The CPU waits at `hlt` between keypresses because the handler checks port `0x64` when an interrupt arrives. After the handler returns, `jmp .loop` takes the CPU back to `hlt`.
 
 I boot the ISO using `make run`. The current `run` target uses `-display curses` so I can see the VGA screen in my SSH terminal. It disables serial output with `-serial none` and opens the QEMU monitor on `127.0.0.1:59045`.
 
@@ -472,7 +472,7 @@ For the first input test, I type `abc`. The three characters appear in order on 
 
 In `drivers/interrupts.c`, `typed_on_line` counts the printable characters entered since the last Enter or screen clear. When the keyboard driver returns `'\b'` for Backspace, I call `fb_backspace()` if the count is greater than zero, then decrement it. In `drivers/framebuffer.c`, `fb_backspace()` moves `cursor_pos` back one cell, overwrites that cell with a space using `write_at()`, and moves the hardware cursor to the erased cell.
 
-Enter produces `'\n'`. I reset the line count and use `fb_newline()` to move to column zero of the next row. My framebuffer calculates the new cell position as follows:
+Enter produces `'\n'`. I call `fb_newline()` to move to column zero of the next row, then reset the line count. My framebuffer calculates the new cell position as follows.
 
 ```c
 cursor_pos = ((cursor_pos / FB_COLUMNS) + 1) * FB_COLUMNS;
@@ -494,7 +494,127 @@ After pressing Escape, I type `y`. The previous text has cleared, the blue backg
 
 ![Screen after Escape showing y in the top-left cell](images/part2/task1_clear_screen.png)
 
+### Task 2 - Input Buffer API
 
+In Task 1, my keyboard interrupt handler displayed characters as I typed them. For Task 2, I change the handler to store each recognised character until another part of the kernel reads it. I declare `getc()` and `readline()` in `drivers/interrupts.h`. The first returns one character, and the second uses it to build an edited line in an array supplied by the caller.
 
+#### Storing keypresses in a circular buffer
 
+In `drivers/interrupts.c`, I use a 256-byte array with separate positions for writing and reading. `buffer_index` is the next slot the interrupt handler will write to, and `read_index` is the next slot `getc()` will read. The array and both indices are `static`, so they stay available between keypresses and are private to this file.
 
+```c
+static u8int input_buffer[INPUT_BUFFER_SIZE];
+static u8int buffer_index = 0;
+static u8int read_index = 0;
+static volatile u32int BUFFER_COUNT = 0;
+```
+
+The handler still reads the scan code, filters out key releases and calls `keyboard_scan_code_to_ascii()`. Once it has a recognised character, it adds it to the queue if there is space.
+
+```c
+if (ascii != 0 && BUFFER_COUNT < INPUT_BUFFER_SIZE) {
+    input_buffer[buffer_index] = ascii;
+    buffer_index = (buffer_index + 1) % INPUT_BUFFER_SIZE;
+    BUFFER_COUNT++;
+}
+```
+
+Adding one and taking the remainder modulo 256 moves the write position from slot `255` back to slot `0`. Once the reader has consumed a character, that slot can be reused on a later trip around the array. This keeps the storage fixed at 256 bytes for the characters and avoids shifting the remaining bytes after each read.
+
+Each index fits in a `u8int` because the highest slot number is `255`. The unread count uses a `u32int` because a full queue contains **256** characters. When the two indices are equal, `BUFFER_COUNT` distinguishes an empty queue (`0`) from a full one (`256`). If another key arrives while the queue is full, the handler drops the new character and preserves the unread input. It still calls `pic_acknowledge(interrupt)` after draining the keyboard controller.
+
+#### Waiting for and consuming one character
+
+`getc()` returns the oldest unread character. The interrupt handler can add input while ordinary kernel code is running, so I briefly disable maskable interrupts before checking the count. If the queue is empty, the CPU can sleep until an interrupt arrives.
+
+```c
+__asm__ volatile ("cli" ::: "memory");
+
+while (BUFFER_COUNT == 0) {
+    __asm__ volatile ("sti\n\thlt\n\tcli" ::: "memory");
+}
+```
+
+The three instructions inside the loop run in order. `sti` enables interrupts and `hlt` puts the CPU to sleep. With interrupts initially disabled, x86 allows the instruction immediately after `sti` to execute before servicing a pending keyboard interrupt. Keeping `hlt` in that position closes the gap where a key could otherwise arrive just before the CPU goes to sleep. After the handler returns, `cli` disables interrupts again so I can safely recheck the count. A key release can wake the CPU without adding a character, which is why I use `while`.
+
+`volatile` on `BUFFER_COUNT` tells GCC to read the count again when the loop checks it. The `"memory"` part of the inline assembly keeps GCC from moving memory accesses across those instructions. On my single-CPU kernel, disabling interrupts is what prevents the keyboard handler from updating the count halfway through removing a character.
+
+```c
+ch = (char) input_buffer[read_index];
+read_index = (read_index + 1) % INPUT_BUFFER_SIZE;
+BUFFER_COUNT--;
+
+enable_hardware_interrupts();
+return ch;
+```
+
+I copy the byte into `ch` before advancing `read_index` and reducing the count. This consumes the character even though its old byte is still in the array. The next call starts at the next unread slot. I enable interrupts again before returning to the caller.
+
+#### Checking the values returned by getc()
+
+In `source/loader.asm`, I call `input_buffer_test()` after setting up the keyboard interrupt and enabling hardware interrupts.
+
+```nasm
+    call keyboard_test
+    call interrupts_install_idt
+    call enable_hardware_interrupts
+    call input_buffer_test
+```
+
+`keyboard_test()` still selects white text on blue and clears the screen. By the time `input_buffer_test()` makes its first blocking read, IDT entry 33 is installed and IRQ1 is unmasked. From the repository root, I build the ISO and boot it in the QEMU curses display with `make run`.
+
+In `source/kernel.c`, I store the results of two separate calls in `first` and `second`.
+
+```c
+first = getc();
+second = getc();
+```
+
+The test waits for two letters without requiring Enter. Once both calls return, `write(&first, 1)` and `write(&second, 1)` print the saved bytes between brackets. The screenshot shows `getc returned [a] then [b]`. That line comes from the caller printing its two variables, so it shows that the first call consumed `a` and the second returned `b`.
+
+![QEMU showing two calls to getc returning a and then b](images/part2/task2_getc.png)
+
+#### Reading and editing a line
+
+I implement `int readline(char *buf, int size)` in `drivers/interrupts.c`. The keyboard queue holds keypresses waiting to be read, including Backspace and Enter. The caller’s array holds the text that remains after editing. `readline()` connects the two by calling `getc()` each time it needs a character.
+
+For a printable character, `length` gives the next free position in the caller’s array. I check there is still room for the final `'\0'` before storing and echoing the character.
+
+```c
+} else if (ch >= ' ' && ch <= '~' && length < size - 1) {
+    buf[length] = ch;
+    length++;
+    write(&ch, 1);
+}
+```
+
+Backspace only acts when `length > 0`. I decrement `length` and call `fb_backspace()` to erase the character on screen. For example, after `car`, `length` is `3`. Backspace takes it back to `2`, so typing `t` writes over the `r` in `buf[2]`. Escape calls `fb_clear()` and resets `length` to zero, so subsequent input starts again at `buf[0]`.
+
+Enter supplies `'\n'`, which finishes the line. I write the string terminator at the current length, move the framebuffer cursor to the next row and return the length to the caller.
+
+```c
+if (ch == '\n') {
+    buf[length] = '\0';
+    fb_newline();
+    return length;
+}
+```
+
+For `cat`, the terminator goes in `buf[3]` and the return value is `3`. Pressing Enter on an empty line writes `'\0'` at `buf[0]` and returns `0`. A null buffer pointer or a size of zero or less returns `-1` before consuming a key, so an invalid argument is distinguishable from a valid empty line.
+
+#### Checking the caller’s string and its size limit
+
+In `input_buffer_test()`, I declare `char line[32]` and call `readline()` once. `sizeof(line)` gives the full array size of 32 bytes. This allows up to 31 typed characters in slots `0` to `30`, leaving slot `31` for `'\0'` when the line is full. At that limit, `readline()` continues reading keys but ignores extra printable characters without echoing them. Backspace can still free a position, and Enter still completes the line.
+
+```c
+length = readline(line, sizeof(line));
+
+fb_print("readline returned [");
+fb_print(line);
+fb_print("] length = ");
+fb_print_number(length);
+```
+
+In the QEMU screenshot, the first `helloworld` is the input echoed by `readline()`. The next row, `readline returned [helloworld] length = 10`, is printed by `input_buffer_test()` after the call returns. `fb_print(line)` reads the caller’s array up to `line[10]`, where `readline()` placed `'\0'`. The printed `10` comes separately from the function’s return value and counts the ten letters, excluding Enter and the terminator.
+
+![QEMU showing helloworld echoed during input and then printed from the caller’s array with length 10](images/part2/task2_readline.png)

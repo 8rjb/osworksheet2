@@ -1,22 +1,21 @@
 #include "interrupts.h"
 #include "pic.h"
 #include "io.h"
-#include "framebuffer.h"
 #include "keyboard.h"
+#include "hardware_interrupt_enabler.h"
+#include "framebuffer.h"
 
 #define INTERRUPTS_DESCRIPTOR_COUNT 256
 #define INTERRUPTS_KEYBOARD 33
 #define INPUT_BUFFER_SIZE 256
 
-u8int input_buffer[INPUT_BUFFER_SIZE];
-u8int buffer_index = 0;
+static u8int input_buffer[INPUT_BUFFER_SIZE];
+static u8int buffer_index = 0;           /* Next slot to write. */
+static u8int read_index = 0;             /* Next unread slot. */
+static volatile u32int BUFFER_COUNT = 0; /* Number of unread characters. */
 
 struct IDTDescriptor idt_descriptors[INTERRUPTS_DESCRIPTOR_COUNT];
 struct IDT idt;
-
-u32int BUFFER_COUNT;
-
-static unsigned int typed_on_line = 0;
 
 void interrupts_init_descriptor(s32int index, u32int address)
 {
@@ -55,6 +54,64 @@ void interrupts_install_idt()
     outb(PIC_1_DATA, inb(PIC_1_DATA) & ~(1 << 1));
 }
 
+char getc(void)
+{
+    char ch;
+
+    // Keep the keyboard handler from changing the count while we check it.
+    __asm__ volatile ("cli" ::: "memory");
+
+    while (BUFFER_COUNT == 0) {
+        // Enable interrupts and sleep, then disable them again before rechecking.
+        __asm__ volatile ("sti\n\thlt\n\tcli" ::: "memory");
+    }
+
+    ch = (char) input_buffer[read_index];
+    read_index = (read_index + 1) % INPUT_BUFFER_SIZE;
+    BUFFER_COUNT--;
+
+    enable_hardware_interrupts();
+    return ch;
+}
+
+/* Read an edited line into the caller's buffer. Size includes the final '\0'. */
+int readline(char *buf, int size)
+{
+    int length = 0;
+    char ch;
+
+    if (buf == 0 || size <= 0) {
+        return -1;
+    }
+
+    while (1) {
+        ch = getc();
+
+        if (ch == '\n') {
+            buf[length] = '\0';
+            fb_newline();
+            return length;
+        }
+
+        if (ch == '\b') {
+            /* Only erase a character entered on this line. */
+            if (length > 0) {
+                length--;
+                fb_backspace();
+            }
+        } else if (ch == 27) {
+            /* Escape clears the screen and starts the line again. */
+            fb_clear();
+            length = 0;
+        } else if (ch >= ' ' && ch <= '~' && length < size - 1) {
+            /* Keep one byte free for '\0' and echo each accepted character. */
+            buf[length] = ch;
+            length++;
+            write(&ch, 1);
+        }
+    }
+}
+
 /* Interrupt handlers ********************************************************/
 
 void interrupt_handler(__attribute__((unused)) struct cpu_state cpu,
@@ -73,30 +130,14 @@ void interrupt_handler(__attribute__((unused)) struct cpu_state cpu,
                 if (!(input & 0x80)) {
                     if (input <= KEYBOARD_MAX_ASCII) {
                         ascii = keyboard_scan_code_to_ascii(input);
-                        if (ascii != 0) {
-                            char ch = (char) ascii;
 
-                            if (ch == '\b') {
-                                if (typed_on_line > 0) {
-                                    fb_backspace();
-                                    typed_on_line--;
-                                }
-                            } else if (ch == '\n') {
-                                fb_newline();
-                                typed_on_line = 0;
-                            } else if (ch == 27) {
-                                // Escape clears the screen
-                                fb_clear();
-                                typed_on_line = 0;
-                            } else if (ch >= ' ' && ch <= '~') {
-                                write(&ch, 1);
-                                typed_on_line++;
-                            }
+                        if (ascii != 0 && BUFFER_COUNT < INPUT_BUFFER_SIZE) {
+                            input_buffer[buffer_index] = ascii;
+                            buffer_index = (buffer_index + 1) % INPUT_BUFFER_SIZE;
+                            BUFFER_COUNT++;
                         }
                     }
                 }
-
-                buffer_index = (buffer_index + 1) % INPUT_BUFFER_SIZE;
             }
 
             pic_acknowledge(interrupt);

@@ -42,6 +42,9 @@ void interrupt_handler(struct cpu_state cpu, u32int interrupt,
                        struct stack_state stack);
 void interrupts_install_idt(void);
 
+char getc(void); /* Read one character from normal kernel code with interrupts enabled. */
+int readline(char *buf, int size); /* Read an edited line. Size includes room for the terminating '\0'. */
+
 /* Assembly routines */
 void load_idt(u32int idt_address);
 void interrupt_handler_33(void);
