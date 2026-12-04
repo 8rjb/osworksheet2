@@ -1,5 +1,6 @@
 #include "../drivers/framebuffer.h"
 #include "../drivers/interrupts.h"
+#include "../drivers/types.h"
 
 int sum_of_three(int arg1, int arg2, int arg3)
 {
@@ -101,4 +102,160 @@ void input_buffer_test(void)
     fb_print("] length = ");
     fb_print_number(length);
     fb_newline();
+}
+
+struct command {
+    char *name;
+    void (*function)(char *args);
+};
+
+static void command_echo(char *args)
+{
+    fb_print(args);
+    fb_newline();
+}
+
+static void command_clear(char *args)
+{
+    (void) args;
+    fb_clear();
+}
+
+static void command_help(char *args)
+{
+    (void) args;
+
+    fb_print("Available commands:");
+    fb_newline();
+    fb_print("echo [text] - Display the provided text");
+    fb_newline();
+    fb_print("clear       - Clear the screen");
+    fb_newline();
+    fb_print("help        - Show available commands");
+    fb_newline();
+    fb_print("version     - Display OS version");
+    fb_newline();
+    fb_print("colour NAME - Set the background (blue, red, green or black)");
+    fb_newline();
+}
+
+static void command_version(char *args)
+{
+    (void) args;
+    fb_print("myos version 0.1");
+    fb_newline();
+}
+
+static void command_colour(char *args);
+
+static const struct command commands[] = {
+    {"echo", command_echo},
+    {"clear", command_clear},
+    {"help", command_help},
+    {"version", command_version},
+    {"colour", command_colour}
+};
+
+static const unsigned int command_count = sizeof(commands) / sizeof(commands[0]);
+
+static int same_command(const char *left, const char *right)
+{
+    while (*left != '\0' && *left == *right) {
+        left++;
+        right++;
+    }
+
+    return *left == *right;
+}
+
+static void command_colour(char *args)
+{
+    unsigned char bg;
+    char *end = args;
+
+    /* Ignore spaces after the colour name. */
+    while (*end != '\0') {
+        end++;
+    }
+    while (end > args && end[-1] == ' ') {
+        end--;
+    }
+    *end = '\0';
+
+    if (same_command(args, "blue")) {
+        bg = BLUE;
+    } else if (same_command(args, "red")) {
+        bg = FB_RED;
+    } else if (same_command(args, "green")) {
+        bg = FB_GREEN;
+    } else if (same_command(args, "black")) {
+        bg = BLACK;
+    } else {
+        fb_print("Usage: colour <blue|red|green|black>");
+        fb_newline();
+        return;
+    }
+
+    fb_set_background(bg);
+}
+
+static void process_command(char *line)
+{
+    char *name = line;
+    char *args;
+
+    /* Skip spaces before the command. */
+    while (*name == ' ') {
+        name++;
+    }
+
+    if (*name == '\0') {
+        return;
+    }
+
+    /* Find the end of the first word. */
+    args = name;
+    while (*args != ' ' && *args != '\0') {
+        args++;
+    }
+
+    /* End the command name and move to the first argument. */
+    if (*args == ' ') {
+        *args = '\0';
+        args++;
+        while (*args == ' ') {
+            args++;
+        }
+    }
+
+    /* Temporary output to check the split in QEMU.
+    fb_print("command = [");
+    fb_print(name);
+    fb_print("] args = [");
+    fb_print(args);
+    fb_print("]");
+    fb_newline();
+    */
+
+    for (unsigned int i = 0; i < command_count; i++) {
+        if (same_command(name, commands[i].name)) {
+            commands[i].function(args);
+            return;
+        }
+    }
+
+    fb_print("Unknown command: ");
+    fb_print(name);
+    fb_newline();
+}
+
+void terminal_run(void)
+{
+    char line[32];
+
+    while (1) {
+        fb_print("myos> ");
+        readline(line, sizeof(line));
+        process_command(line);
+    }
 }

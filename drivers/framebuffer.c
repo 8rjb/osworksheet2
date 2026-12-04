@@ -169,6 +169,16 @@ void fb_set_colour(unsigned char fg, unsigned char bg)
     background = bg;
 }
 
+void fb_set_background(unsigned char bg)
+{
+    background = bg & 0x07;
+
+    /* Each odd byte is the colour attribute of one screen cell. */
+    for (unsigned int i = 1; i < FB_CELLS * 2; i += 2) {
+        fb[i] = (fb[i] & 0x8F) | (background << 4);
+    }
+}
+
 /* Fill every cell with a space in the current colours, then move
  * the cursor back to the top-left corner.
  */

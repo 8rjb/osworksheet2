@@ -7,7 +7,8 @@ extern framebuffer_test
 extern keyboard_test
 extern interrupts_install_idt
 extern enable_hardware_interrupts
-extern input_buffer_test
+;extern input_buffer_test
+extern terminal_run
 ; these functions are defined elsewhere
 
 MAGIC_NUMBER equ 0x1BADB002 ; define the magic number
@@ -56,7 +57,8 @@ loader: ; loader label, used as entry point in the linker script
     call keyboard_test
     call interrupts_install_idt
     call enable_hardware_interrupts
-    call input_buffer_test
+    ;call input_buffer_test
+    call terminal_run
 
 .loop: ; loop label
     hlt

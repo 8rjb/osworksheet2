@@ -618,3 +618,119 @@ fb_print_number(length);
 In the QEMU screenshot, the first `helloworld` is the input echoed by `readline()`. The next row, `readline returned [helloworld] length = 10`, is printed by `input_buffer_test()` after the call returns. `fb_print(line)` reads the caller’s array up to `line[10]`, where `readline()` placed `'\0'`. The printed `10` comes separately from the function’s return value and counts the ten letters, excluding Enter and the terminator.
 
 ![QEMU showing helloworld echoed during input and then printed from the caller’s array with length 10](images/part2/task2_readline.png)
+
+### Task 3 - Terminal Implementation
+
+In Task 2, `input_buffer_test()` read two individual characters and then one edited line. For Task 3, I use the same input API to run a terminal. It displays `myos> `, waits for Enter, then uses the first word of the line to decide which function to call. I implement `echo`, `clear`, `help` and `version`, then add `colour` as an extension.
+
+#### Booting to the prompt
+
+In `source/loader.asm`, I comment out the call to `input_buffer_test()` and call `terminal_run()` in its place. The old test is still available in `source/kernel.c`.
+
+```nasm
+    call keyboard_test
+    call interrupts_install_idt
+    call enable_hardware_interrupts
+    ;call input_buffer_test
+    call terminal_run
+```
+
+`keyboard_test()` selects white text on blue and clears the screen. By the time `terminal_run()` waits for its first key, the keyboard interrupt is installed and enabled. The interrupt handler puts recognised characters into the 256-byte queue. The terminal runs in ordinary kernel code and uses `readline()` to consume them through `getc()`.
+
+```c
+void terminal_run(void)
+{
+    char line[32];
+
+    while (1) {
+        fb_print("myos> ");
+        readline(line, sizeof(line));
+        process_command(line);
+    }
+}
+```
+
+The 32-byte array holds the current command line and is reused on each pass through the loop. `readline()` accepts up to 31 characters, leaving room for `'\0'`. It already echoes accepted characters, handles Backspace and Escape, and moves to the next row on Enter. This lets `process_command()` start its output on the correct row without printing the input a second time.
+
+I use `make run` from the repository root to build the ISO and boot it in QEMU’s curses display. The first screenshot is from the prompt-only checkpoint, before I added command processing. It shows `test` followed by two prompts, with the cursor ready for input at the third prompt.
+
+![Initial terminal loop showing test, an empty submission and the next prompt](images/part2/task3_terminal_prompt.png)
+
+#### Separating the command from its arguments
+
+In `process_command()`, `name` starts at the beginning of `line`. I skip any leading spaces. If I reach `'\0'` at that point, the line is empty or contains only spaces, so I return to the prompt. Otherwise, `args` starts at `name` and moves to the first space or the end of the string.
+
+```c
+args = name;
+while (*args != ' ' && *args != '\0') {
+    args++;
+}
+
+if (*args == ' ') {
+    *args = '\0';
+    args++;
+    while (*args == ' ') {
+        args++;
+    }
+}
+```
+
+For `demo one two`, the first space is at `line[4]`. Writing `'\0'` there ends the command name at `demo`. Advancing `args` points it at the `o` in `one`, so the remaining argument string is `one two`, including the space between the words. Both pointers refer to the original `line[32]`. I can pass them to the handler during this iteration without allocating or copying another buffer.
+
+At the parsing checkpoint, I temporarily print both strings in brackets. For `demo` on its own, `args` stops on the terminator supplied by `readline()`, which explains the empty `args = []` in the screenshot. These diagnostic prints are commented out in the final version.
+
+![Parser showing command = [demo] with args = [one two], then args = [] for demo on its own](images/part2/task3_command_parsing.png)
+
+#### Looking up and running a command
+
+In `source/kernel.c`, each entry in `commands[]` pairs a name with a function pointer. All the handlers take a `char *args`, so the same loop can call any of them. I calculate `command_count` with `sizeof(commands) / sizeof(commands[0])`, dividing the size of the whole table by the size of one entry.
+
+```c
+for (unsigned int i = 0; i < command_count; i++) {
+    if (same_command(name, commands[i].name)) {
+        commands[i].function(args);
+        return;
+    }
+}
+```
+
+For `echo hello world`, the matching entry is `{"echo", command_echo}`. The function call passes a pointer to `hello world`, which `command_echo()` prints on its own row. `same_command()` compares the characters through the end of the name. With `echoes`, the first four letters match, but the next comparison is `e` against the `'\0'` at the end of `echo`. Once the table search finishes without a match, I print `Unknown command: ` followed by the name and return to the prompt.
+
+![QEMU showing echo hello world printing hello world and echoes hello producing Unknown command: echoes](images/part2/task3_command_lookup.png)
+
+The four commands I implement for the main task are:
+
+| Command | What my handler does |
+| --- | --- |
+| `echo [text]` | Prints the remaining argument string and calls `fb_newline()`. |
+| `clear` | Calls `fb_clear()`, which fills the screen with spaces in the current colours and returns the cursor to the top left for the next prompt. |
+| `help` | Prints `Available commands:` followed by a description of each command, with one entry per row. |
+| `version` | Prints `myos version 0.1` and moves to the next row. |
+
+The screenshot below is from before the colour extension. It shows the four descriptions written in `command_help()` and the version string returned to the screen by `command_version()`.
+
+![Four-command help output followed by version printing myos version 0.1](images/part2/task3_help_version.png)
+
+#### Extension - Changing the background colour
+
+I add `{"colour", command_colour}` as the fifth entry in the command table. I also add a description to `command_help()`, since that function prints its list explicitly. The command accepts `blue`, `red`, `green` or `black`. Blue is the original boot background.
+
+`command_colour()` trims trailing spaces from the argument before comparing it with the four supported names. The check `end > args` lets me look at `end[-1]` safely, including when the user enters `colour` on its own. A missing or unsupported name prints `Usage: colour <blue|red|green|black>` and returns before calling the framebuffer driver.
+
+My existing `fb_set_colour()` sets the colours for subsequent writes. To apply the new background to text already on screen, I add `fb_set_background()` in `drivers/framebuffer.c` and declare it in `drivers/framebuffer.h`.
+
+```c
+background = bg & 0x07;
+
+for (unsigned int i = 1; i < FB_CELLS * 2; i += 2) {
+    fb[i] = (fb[i] & 0x8F) | (background << 4);
+}
+```
+
+Each VGA cell has a character byte followed by an attribute byte. Starting at offset `1` and stepping by `2` visits the attribute of every cell. The mask `0x8F` keeps the foreground and bit 7, leaving bits 4–6 for the new background. For example, white on blue is `0x1F`. Selecting green puts `2` into the background field, giving `0x2F`. The character byte and cursor position stay intact.
+
+Saving `background` also gives subsequent output the selected colour. When the terminal reaches the bottom row, the existing `scroll()` function copies the character and attribute bytes up together, then fills the new bottom row using the current colours. This reuses the scrolling behaviour shown in the [Task 1 scrolling test](images/part2/task1_scroll.png).
+
+The final screenshot shows the updated help text and the commands `colour red`, `colour black` and `colour green`. The earlier lines are still visible on the green background. Entering `colour purple` prints the usage message, and the next prompt appears with green still selected.
+
+![Green terminal showing the five-command help output, the colour changes and the usage message for colour purple](images/part2/task3_colour_background.png)

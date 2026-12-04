@@ -2,7 +2,9 @@
 #define INCLUDE_FRAMEBUFFER_H
 
 #define FB_GREEN 2
+#define FB_RED 4
 #define FB_DARK_GREY 8 /* define colour constants */
+
 
 void fb_write_cell(unsigned int i, char c, unsigned char fg, unsigned char bg);
 
@@ -15,6 +17,9 @@ void fb_move(unsigned short x, unsigned short y);
 
 /* Set the foreground (text) and background colours for subsequent output. */
 void fb_set_colour(unsigned char fg, unsigned char bg);
+
+/* Change the background of existing cells and future output. */
+void fb_set_background(unsigned char bg);
 
 /* Clear the screen and return the cursor to the top-left cell. */
 void fb_clear(void);
